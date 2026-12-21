@@ -1,0 +1,11 @@
+/tmp/
+/outputs/
+*.log
+*.o
+*.exe
+*.a
+*.dll
+.cache/
+__pycache__/
+.venv/
+.vscode/

@@ -172,7 +172,8 @@ HWND editor(bool read) {
     set(SCI_SETSCROLLWIDTHTRACKING, true);
     if (read) {
         set(SCI_SETCARETSTYLE, CARETSTYLE_INVISIBLE);
-        set(SCI_SETWRAPMODE, SC_WRAP_WORD);
+        static_assert(Page::Inline == 12, "Keep in sync with preview-wrap.inc");
+        set(SCI_SETWRAPMODE, SC_WRAP_WHITESPACE);
         set(SCI_SETUNDOCOLLECTION, false);
         for (int i : {1, 3, 8, 9, 10})
             set(SCI_STYLESETBOLD, i, true);
@@ -208,7 +209,7 @@ void layout() {
     bottom = H - 30 - (panel ? min(196, H / 3) : 0);
     int top = 100 + (searching ? 46 : 0);
     MoveWindow(doc().edit, 0, px(top), r.right, px(bottom - top - 10), TRUE);
-    int pad = px(max(12, (W - 820) / 2));
+    int pad = px(clamp(W / 40, 12, 48));
     MoveWindow(preview, pad, px(top), r.right - 2 * pad, px(bottom - top - 10), TRUE);
     MoveWindow(issues, px(18), px(bottom + 41), r.right - px(36), px(H - bottom - 77), TRUE);
     ShowWindow(issues, panel && !doc().warnings.empty() ? SW_SHOWNA : SW_HIDE);

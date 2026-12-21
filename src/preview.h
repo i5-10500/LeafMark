@@ -173,13 +173,17 @@ void drawDecorations(HDC dc) {
                             [](auto &r, int p) { return r.second <= p; });
     for (; span != deco.spans.end() && span->first <= limit; ++span) {
         int a = span->first, b = span->second;
-        int y = yAt(a), last = yAt(b - 1);
+        int y = yAt(a), last = yAt(get(SCI_POSITIONBEFORE, b));
         for (int yy = max(0, y); yy <= last && yy < rc.bottom; yy += lh) {
-            int x = yy == y ? xAt(a) : left;
-            int end = yy == last ? xAt(b) : right;
-            if (end <= x)
-                end = right;
-            RoundRect(dc, x, yy + px(4), end, yy + lh - px(3), px(10), px(10));
+            int x = yy == y ? xAt(a) : left - px(5);
+            // The end of a visual line and the start of the next one share a byte
+            // position. Request the preceding glyph's trailing edge, never the margin.
+            int stop = yy == last ? b : get(SCI_POSITIONFROMPOINT, left, yy + lh + 1);
+            int end = min(right, get(SCI_POINTXFROMPOSITION, 1, stop));
+            if (yy < last)
+                end += px(5);
+            if (stop > a && end > x)
+                RoundRect(dc, x, yy + px(4), end, yy + lh - px(3), px(10), px(10));
         }
     }
     deco.buttons.clear();

@@ -14,6 +14,27 @@ if (!(Test-Path tmp/md/src/md4c.c)) {
     Assert-Success
 }
 if ((git -C tmp/md rev-parse HEAD) -ne '729e6b8b320caa96328968ab27d7db2235e4fb47') { throw 'Invalid MD4C revision' }
+# Recreate the two local layout hooks from pristine, pinned sources on each build.
+if ((Get-FileHash tmp/s.zip).Hash -ne 'AA5C65AEBBE83184D7B243D29656F17A6F176CFC3898DB85B02A5F4F138F9552') { throw 'Invalid Scintilla archive' }
+$zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path tmp/s.zip).Path)
+try {
+    foreach ($file in 'EditView','Editor') {
+        $path = "scintilla/src/$file.cxx"
+        $reader = [IO.StreamReader]::new($zip.GetEntry($path).Open())
+        try { $original = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        if ($file -eq 'EditView') {
+            $offset = $original.IndexOf('// Calculate line start positions based upon width.')
+            $insert = (Get-Content src/preview-wrap.inc -Raw -Encoding utf8)
+            $updated = $original.Insert($offset, $insert + [Environment]::NewLine)
+        } else {
+            # Obtain the trailing edge at a wrap using Scintilla's existing PointEnd flag.
+            $offset = $original.IndexOf('LocationFromPosition(lParam)', $original.IndexOf('case SCI_POINTXFROMPOSITION:'))
+            $updated = $original.Insert($offset + 'LocationFromPosition(lParam'.Length, ', wParam == 1 ? peSubLineEnd : peDefault')
+        }
+        $target = (Resolve-Path "tmp/$path").Path
+        if ([IO.File]::ReadAllText($target) -cne $updated) { [IO.File]::WriteAllText($target,$updated) }
+    }
+} finally { $zip.Dispose() }
 mingw32-make -C tmp/scintilla/win32 -j6 NO_CXX11_REGEX=1 ../bin/libscintilla.a
 Assert-Success
 gcc -O2 -c tmp/md/src/md4c.c -o tmp/md.o

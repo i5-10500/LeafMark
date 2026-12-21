@@ -55,6 +55,49 @@ int main() {
         assert(mappedPosition(ed, s - 3) == int(r));
         assert(mappedPosition(preview, r) == int(s));
     }
+    // Keep short inline spans and full-width punctuation on the same visual row.
+    // Sweep the right edge across every part of a span, including its padding.
+    Page wrapPage;
+    string example =
+        "示例组件 `drawFrame()` / `apply()` / `preview.js`，这里的中文正文需要在可用空间内继续排版。";
+    const string longPath(174, 'x');
+    example += "\n\n`" + longPath + "`，继续。";
+    assert(buildPage(wrapPage, example, {}));
+    sci(preview, SCI_SETREADONLY, false);
+    sci(preview, SCI_CLEARALL);
+    sci(preview, SCI_SETTEXT, 0, (LPARAM)wrapPage.text.c_str());
+    sci(preview, SCI_STARTSTYLING, 0);
+    sci(preview, SCI_SETSTYLINGEX, wrapPage.styles.size(), (LPARAM)wrapPage.styles.data());
+    sci(preview, SCI_SETREADONLY, true);
+    decorate(wrapPage);
+    assert(deco.spans.size() == 4);
+    auto yAt = [](int p) { return sci(preview, SCI_POINTYFROMPOSITION, 0, p); };
+    int breaks = 0;
+    for (int width = 180; width <= 920; width += 5) {
+        MoveWindow(preview, 0, 0, width, 850, FALSE);
+        auto dc = GetDC(preview);
+        SendMessage(preview, WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT);
+        ReleaseDC(preview, dc);
+        for (int i = 0; i < 3; ++i) {
+            auto span = deco.spans[i];
+            assert(yAt(span.first) == yAt(span.second - 1));
+            auto start = sci(preview, SCI_POINTXFROMPOSITION, 0, span.first);
+            auto end = sci(preview, SCI_POINTXFROMPOSITION, 1, span.second);
+            assert(end > start && end - start < 180);
+            if (yAt(span.second) != yAt(span.first))
+                ++breaks;
+        }
+        auto comma = deco.spans[2].second;
+        assert(yAt(comma) == yAt(comma - 1));
+        if (width >= 640)
+            assert(yAt(comma) == yAt(comma + 3));
+        auto longSpan = deco.spans.back();
+        assert(yAt(longSpan.first) < yAt(longSpan.second - 1));
+        assert(yAt(longSpan.second - 2) == yAt(longSpan.second - 1));
+        assert(yAt(longSpan.second - 1) == yAt(longSpan.second));
+    }
+    assert(breaks > 0);
+    cout << "PASS | 149 widths, trailing edge, CJK punctuation and long spans\n";
     DestroyWindow(win);
     Scintilla_ReleaseResources();
     cout << "PASS | copy ranges, UTF-8, indentation, blank lines, both scroll directions\n";

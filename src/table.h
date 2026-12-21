@@ -1,0 +1,132 @@
+#pragma once
+
+// Each wrapped line uses pixel tab stops. The preview remains searchable and selectable.
+inline void Page::layoutTable() {
+    if (table.empty() || table.front().empty())
+        return;
+    const unsigned begin = table.front().front().begin;
+    string raw = text.substr(begin), fmt = styles.substr(begin);
+    text.resize(begin);
+    styles.resize(begin);
+    for (char &c : raw)
+        if (c == '\t' || c == '\n' || c == '\r')
+            c = ' ';
+    struct Slice {
+        unsigned a, b;
+        int width;
+    };
+    const int pad = max(7, em * 2 / 3);
+    int columns = table.front().size();
+    // Very wide tables continue in a second band, preserving every cell.
+    int perBand = max(1, width / max(54, em * 4));
+    int bands = (columns + perBand - 1) / perBand;
+    perBand = (columns + bands - 1) / bands;
+    vector<int> weights(columns, 0);
+    auto glyph = [&](unsigned &at) {
+        unsigned first = (unsigned char)raw[at++];
+        unsigned cp = first;
+        if (first >= 192) {
+            cp &= first < 224 ? 31 : first < 240 ? 15 : 7;
+            while (at < raw.size() && (raw[at] & 192) == 128)
+                cp = (cp << 6) | (raw[at++] & 63);
+        }
+        int w = measure ? measure(cp) : 0;
+        if (!w)
+            w = cp < 128 ? em * 3 / 5 : em;
+        return max(w, int(fmt[at - 1] == Inline ? em * 3 / 5 : 0));
+    };
+    for (auto &line : table) {
+        for (int i = 0; i < int(line.size()); ++i) {
+            auto &c = line[i];
+            c.begin -= begin;
+            c.end -= begin;
+            int w = 0;
+            for (unsigned a = c.begin; a < c.end && w < width;)
+                w += glyph(a);
+            weights[i] = max(weights[i], min(w, width) + 2 * pad);
+        }
+    }
+    vector<vector<int>> grids;
+    for (int i = 0; i < columns; i += perBand) {
+        int count = min(columns - i, perBand);
+        int sum = 0;
+        for (int j = 0; j < count; ++j)
+            sum += weights[i + j];
+        int minimum = min(width / count, em * 5);
+        vector<int> grid{0};
+        int done = 0;
+        for (int j = 0; j < count; ++j) {
+            done += weights[i + j];
+            grid.push_back(minimum * (j + 1) + int(int64_t(width - minimum * count) * done / sum));
+        }
+        grids.push_back(move(grid));
+    }
+    for (size_t r = 0; r < table.size(); ++r) {
+        if (rowSources[r] != UINT32_MAX)
+            anchor(rowSources[r]);
+        for (int band = 0; band < int(grids.size()); ++band) {
+            const auto &edges = grids[band];
+            int n = int(edges.size()) - 1;
+            vector<vector<Slice>> parts(n);
+            size_t height = 1;
+            for (int i = 0; i < n; i++) {
+                int col = band * perBand + i;
+                if (col >= int(table[r].size()))
+                    continue;
+                auto &c = table[r][col];
+                int room = edges[i + 1] - edges[i] - 2 * pad;
+                unsigned a = c.begin;
+                while (a < c.end) {
+                    unsigned b = a, space = a;
+                    int used = 0, wordWidth = 0;
+                    while (b < c.end) {
+                        unsigned next = b;
+                        int w = glyph(next);
+                        if (used + w > room && b > a) {
+                            if (space > a && wordWidth > room / 2) {
+                                b = space;
+                                used = wordWidth;
+                            }
+                            break;
+                        }
+                        used += w;
+                        if (raw[b] == ' ') {
+                            space = next;
+                            wordWidth = used;
+                        }
+                        b = next;
+                    }
+                    parts[i].push_back({a, b, used});
+                    a = b;
+                }
+                height = max(height, parts[i].size());
+            }
+            Row row{unsigned(text.size()), 0, edges, {}};
+            for (size_t k = 0; k < height; ++k) {
+                vector<int> stops;
+                for (int i = 0; i < n; i++) {
+                    int x = edges[i] + pad;
+                    put("\t", r ? Body : Header);
+                    if (k < parts[i].size()) {
+                        auto part = parts[i][k];
+                        auto align = table[r][band * perBand + i].align;
+                        int free = max(0, edges[i + 1] - edges[i] - 2 * pad - part.width);
+                        if (align == MD_ALIGN_RIGHT)
+                            x += free;
+                        if (align == MD_ALIGN_CENTER)
+                            x += free / 2;
+                        text.append(raw, part.a, part.b - part.a);
+                        styles.append(fmt, part.a, part.b - part.a);
+                    }
+                    stops.push_back(x);
+                }
+                put("\n", r ? Body : Header);
+                row.stops.push_back(move(stops));
+            }
+            row.end = text.size();
+            rows.push_back(move(row));
+        }
+    }
+    table.clear();
+    rowSources.clear();
+}

@@ -1,0 +1,61 @@
+// Run against real Scintilla controls without replacing the desktop clipboard.
+#include "../src/main.cpp"
+#include <cassert>
+#include <iostream>
+
+static WNDPROC original;
+static string copied;
+static LRESULT CALLBACK capture(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == SCI_COPYRANGE) {
+        copied = source(h).substr(w, l - w);
+        return 0;
+    }
+    return CallWindowProc(original, h, msg, w, l);
+}
+
+int main() {
+    instance = GetModuleHandle(nullptr);
+    Scintilla_RegisterClasses(instance);
+    win = CreateWindow(L"STATIC", L"", WS_POPUP, 0, 0, 900, 900, 0, 0, instance, 0);
+    applyTheme();
+    preview = editor(true);
+    MoveWindow(preview, 0, 0, 760, 850, FALSE);
+    original = (WNDPROC)SetWindowLongPtr(preview, GWLP_WNDPROC, (LONG_PTR)capture);
+    basePreview = (WNDPROC)SetWindowLongPtr(preview, GWLP_WNDPROC, (LONG_PTR)previewProc);
+    Page page;
+    page.width = tableWidth();
+    page.em = tableEm();
+    string src =
+        "## Heading\n\n|a|b|\n|--|--:|\n|1|2|\n\n```cpp\n  你好\n\n    42\n```\n\n~~~\nsecond\n~~~\n";
+    for (int i = 0; i < 100; ++i)
+        src += "\n\n## Section " + to_string(i) + "\n\n\n\nText\n";
+    assert(buildPage(page, src, {}));
+    assert(page.blocks.size() == 2 && page.rows.size() == 2);
+    auto ed = editor(false);
+    MoveWindow(ed, 0, 0, 760, 850, FALSE);
+    sci(ed, SCI_SETTEXT, 0, (LPARAM)src.c_str());
+    sci(preview, SCI_SETREADONLY, false);
+    sci(preview, SCI_SETTEXT, 0, (LPARAM)page.text.c_str());
+    sci(preview, SCI_STARTSTYLING, 0);
+    sci(preview, SCI_SETSTYLINGEX, page.styles.size(), (LPARAM)page.styles.data());
+    sci(preview, SCI_SETREADONLY, true);
+    decorate(page);
+    auto dc = GetDC(preview);
+    drawDecorations(dc);
+    ReleaseDC(preview, dc);
+    assert(deco.buttons.size() == 2);
+    for (auto &button : deco.buttons) {
+        auto r = button.first;
+        SendMessage(preview, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(r.left + 5, r.top + 5));
+        assert(copied == (button.second ? "second\n" : "  你好\n\n    42\n"));
+    }
+    for (int i : {1, 25, 50, 72}) {
+        auto heading = "Section " + to_string(i) + "\n";
+        auto s = src.find(heading), r = page.text.find(heading);
+        assert(mappedPosition(ed, s - 3) == int(r));
+        assert(mappedPosition(preview, r) == int(s));
+    }
+    DestroyWindow(win);
+    Scintilla_ReleaseResources();
+    cout << "PASS | copy ranges, UTF-8, indentation, blank lines, both scroll directions\n";
+}

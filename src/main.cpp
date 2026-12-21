@@ -41,6 +41,8 @@ struct Tab {
     bool bom = false, read = false;
     unsigned version = 0;
     vector<Issue> warnings;
+    int sourceTop = 0;
+    int readTop = -1;
     bool dirty() const { return sci(edit, SCI_GETMODIFY); }
 };
 vector<Tab> tabs;
@@ -66,6 +68,7 @@ bool allowReplace(const wstring &path);
 void error(const wchar_t *msg) {
     prompt(msg, false);
 }
+#include "preview.h"
 DWORD setting(const wchar_t *path, const wchar_t *key, DWORD fallback) {
     DWORD value = 0, n = sizeof(value);
     return RegGetValue(HKEY_CURRENT_USER, path, key, RRF_RT_REG_DWORD, nullptr, &value, &n) == ERROR_SUCCESS
@@ -75,7 +78,7 @@ DWORD setting(const wchar_t *path, const wchar_t *key, DWORD fallback) {
 void recolor(HWND h, bool read) {
     auto set = [h](int m, WPARAM w, LPARAM l = 0) { sci(h, m, w, l); };
     SetWindowTheme(h, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-    for (int i = 0; i <= Page::Muted; i++) {
+    for (int i = 0; i <= Page::Header; i++) {
         set(SCI_STYLESETBACK, i, paper);
         set(SCI_STYLESETFORE, i, ink);
     }
@@ -91,8 +94,11 @@ void recolor(HWND h, bool read) {
             set(SCI_STYLESETFORE, i, teal);
         set(SCI_STYLESETFORE, Page::Quote, gray);
         set(SCI_STYLESETFORE, Page::Muted, dark ? RGB(158, 146, 184) : RGB(126, 140, 144));
-        set(SCI_STYLESETBACK, Page::Code, dark ? RGB(44, 35, 62) : RGB(235, 244, 241));
-        set(SCI_STYLESETFORE, Page::Code, dark ? RGB(246, 192, 225) : RGB(122, 64, 44));
+        set(SCI_STYLESETBACK, Page::Code, codePaper());
+        set(SCI_STYLESETFORE, Page::Code, codeInk());
+        set(SCI_STYLESETFORE, Page::Inline, codeInk());
+        set(SCI_STYLESETBACK, Page::Header, mint);
+        set(SCI_STYLESETFORE, Page::Header, teal);
     }
     InvalidateRect(h, nullptr, TRUE);
 }
@@ -148,7 +154,7 @@ HWND editor(bool read) {
     auto set = [h](int m, WPARAM w = 0, LPARAM l = 0) { sci(h, m, w, l); };
     set(SCI_SETCODEPAGE, SC_CP_UTF8);
     set(SCI_USEPOPUP, 0);
-    set(SCI_SETTECHNOLOGY, SC_TECHNOLOGY_DIRECTWRITE);
+    set(SCI_SETTECHNOLOGY, read ? SC_TECHNOLOGY_DIRECTWRITEDC : SC_TECHNOLOGY_DIRECTWRITE);
     set(SCI_SETMODEVENTMASK, read ? 0 : SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT);
     set(SCI_STYLESETFONT, STYLE_DEFAULT, (LPARAM)(read ? "Microsoft YaHei UI" : "Consolas"));
     set(SCI_STYLESETSIZE, STYLE_DEFAULT, 12);
@@ -174,6 +180,10 @@ HWND editor(bool read) {
             set(SCI_STYLESETITALIC, i, true);
         set(SCI_STYLESETUNDERLINE, Page::Link, true);
         set(SCI_STYLESETFONT, Page::Code, (LPARAM) "Consolas");
+        set(SCI_STYLESETFONT, Page::Inline, (LPARAM) "Consolas");
+        set(SCI_STYLESETEOLFILLED, Page::Code, true);
+        set(SCI_STYLESETEOLFILLED, Page::Header, true);
+        set(SCI_STYLESETBOLD, Page::Header, true);
         set(SCI_STYLESETSIZE, 8, 19);
         set(SCI_STYLESETSIZE, 9, 16);
         set(SCI_STYLESETSIZE, 10, 14);
@@ -249,7 +259,7 @@ void worker() {
         guard.unlock();
         vector<Repair> repairs;
         j->warnings = check(j->data, &repairs);
-        if (j->render && !j->page.render(j->data, repairs))
+        if (j->render && !buildPage(j->page, j->data, repairs))
             j->warnings.push_back({1, L"部分内容解析失败，已保留原文"});
         guard.lock();
         done = move(j);
@@ -267,6 +277,8 @@ void submit() {
     auto j = make_unique<Job>();
     j->id = serial;
     j->render = doc().read;
+    j->page.width = tableWidth();
+    j->page.em = tableEm();
     j->data = source(doc().edit);
     lock_guard<mutex> guard(lockJobs);
     pending = move(j);
@@ -284,34 +296,42 @@ void acceptJob() {
     doc().warnings = move(j->warnings);
     if (j->render && doc().read) {
         auto &p = j->page;
+        if (IsWindowVisible(preview))
+            doc().sourceTop = mappedTop(preview);
+        if (!p.rows.empty() && (p.width != tableWidth() || p.em != tableEm())) {
+            queueCheck(100);
+            return;
+        }
+        SendMessage(preview, WM_SETREDRAW, FALSE, 0);
         sci(preview, SCI_SETREADONLY, false);
         sci(preview, SCI_CLEARALL);
         sci(preview, SCI_ADDTEXT, p.text.size(), (LPARAM)p.text.data());
         sci(preview, SCI_STARTSTYLING, 0);
         sci(preview, SCI_SETSTYLINGEX, p.styles.size(), (LPARAM)p.styles.data());
         sci(preview, SCI_GOTOPOS, 0);
-        auto first = sci(doc().edit, SCI_GETFIRSTVISIBLELINE);
-        if (first > 0) {
-            double ratio =
-                double(sci(doc().edit, SCI_DOCLINEFROMVISIBLE, first)) / sci(doc().edit, SCI_GETLINECOUNT);
-            sci(preview, SCI_SETFIRSTVISIBLELINE, int(ratio * sci(preview, SCI_GETLINECOUNT)));
-        }
+        decorate(p);
         sci(preview, SCI_SETREADONLY, true);
         cached = doc().edit;
         cachedVersion = doc().version;
+        SendMessage(preview, WM_SETREDRAW, TRUE, 0);
         ShowWindow(preview, SW_SHOW);
+        restoreTop(preview, mappedPosition(doc().edit, doc().sourceTop));
+        doc().readTop = topPosition(preview);
+        InvalidateRect(preview, 0, FALSE);
         if (!searching && GetActiveWindow() == win)
             SetFocus(preview);
     }
     listIssues();
 }
 void selectTab(int index) {
+    if (active >= 0 && doc().read && IsWindowVisible(preview) && doc().readTop != topPosition(preview))
+        doc().sourceTop = mappedTop(preview);
     if (active >= 0)
         ShowWindow(doc().edit, SW_HIDE);
     ShowWindow(preview, SW_HIDE);
     active = index;
     auto &t = doc();
-    bool reuse = t.read && cached == t.edit && cachedVersion == t.version;
+    bool reuse = t.read && cached == t.edit && cachedVersion == t.version && !staleTables();
     ++serial;
     busy = false;
     KillTimer(win, 1);
@@ -320,6 +340,10 @@ void selectTab(int index) {
     listIssues();
     if (!t.read || reuse)
         ShowWindow(view(), SW_SHOW);
+    if (reuse) {
+        restoreTop(preview, mappedPosition(t.edit, t.sourceTop));
+        t.readTop = topPosition(preview);
+    }
     SetFocus(searching ? findBox : view());
     caption();
 }
@@ -760,8 +784,24 @@ void command(int c, POINT *context = nullptr) {
     case Read:
     case Source:
         if (doc().read != (c == Read)) {
+            if (c == Read)
+                doc().sourceTop = topPosition(doc().edit);
+            else if (IsWindowVisible(preview) && doc().readTop != topPosition(preview))
+                doc().sourceTop = mappedTop(preview);
             doc().read = c == Read;
             selectTab(active);
+            if (c == Source) {
+                auto ed = doc().edit;
+                restoreTop(ed, doc().sourceTop);
+                int caret = sci(ed, SCI_GETCURRENTPOS);
+                RECT r;
+                GetClientRect(ed, &r);
+                auto y = sci(ed, SCI_POINTYFROMPOSITION, 0, caret);
+                if ((y < 0 || y >= r.bottom) && sci(ed, SCI_GETSELECTIONEMPTY)) {
+                    sci(ed, SCI_GOTOPOS, doc().sourceTop);
+                    restoreTop(ed, doc().sourceTop);
+                }
+            }
         }
         break;
     case Problems:
@@ -892,6 +932,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_SIZE:
         if (w != SIZE_MINIMIZED)
             layout();
+        if (active >= 0 && doc().read && IsWindowVisible(preview) && staleTables())
+            queueCheck(180);
         return 0;
     case WM_DPICHANGED: {
         dpi = LOWORD(w);
@@ -958,6 +1000,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (active < 0 || loading)
             break;
         auto sc = (SCNotification *)l;
+        if (sc->nmhdr.hwndFrom == preview && doc().read && sc->nmhdr.code == SCN_ZOOM && staleTables())
+            queueCheck(100);
         if (sc->nmhdr.hwndFrom == doc().edit) {
             switch (sc->nmhdr.code) {
             case SCN_MODIFIED:
@@ -1060,6 +1104,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     applyTheme();
     DragAcceptFiles(win, TRUE);
     preview = editor(true);
+    basePreview = (WNDPROC)SetWindowLongPtr(preview, GWLP_WNDPROC, (LONG_PTR)previewProc);
     issues = CreateWindow(L"LISTBOX", 0, WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 0,
                           0, win, 0, inst, 0);
     findBox = CreateWindow(L"EDIT", 0, WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, win, 0, inst, 0);

@@ -3,6 +3,8 @@
 #include <vector>
 #include <algorithm>
 #include <string_view>
+#include <cstdint>
+#include <functional>
 #include "md4c.h"
 using namespace std;
 
@@ -144,8 +146,41 @@ struct Page {
         H1,
         H2,
         H3,
-        Muted
+        Muted,
+        Inline,
+        Header
     };
+    struct Anchor {
+        unsigned source, rendered;
+    };
+    struct Block {
+        unsigned head, begin, end;
+        string lang;
+    };
+    struct Row {
+        unsigned begin, end;
+        vector<int> edges;
+        vector<vector<int>> stops;
+    };
+    struct Cell {
+        unsigned begin, end;
+        MD_ALIGN align;
+    };
+    vector<Anchor> anchors;
+    vector<Block> blocks;
+    vector<Row> rows;
+    vector<vector<Cell>> table;
+    vector<unsigned> rowSources;
+    bool inTable = false;
+    int width = 740, em = 16;
+    function<int(unsigned)> measure;
+    uintptr_t base = 0;
+    unsigned offset = 0, extent = 0;
+    void anchor(unsigned src) {
+        if (anchors.empty() || (src > anchors.back().source && text.size() > anchors.back().rendered))
+            anchors.push_back({src, unsigned(text.size())});
+    }
+    void layoutTable();
     string text, styles;
     int style = Body;
     vector<int> spans, lists;
@@ -175,6 +210,16 @@ struct Page {
             break;
         case MD_BLOCK_CODE:
             p.newline();
+            {
+                auto info = (MD_BLOCK_CODE_DETAIL *)d;
+                string lang = info->lang.size ? string(info->lang.text, info->lang.size) : "";
+                unsigned head = p.text.size();
+                auto langOffset = uintptr_t(info->lang.text) - p.base;
+                if (info->fence_char && langOffset < p.extent)
+                    p.anchor(p.offset + unsigned(langOffset));
+                p.put("\n", Body);
+                p.blocks.push_back({head, head + 1, head + 1, move(lang)});
+            }
             p.style = Code;
             break;
         case MD_BLOCK_HR:
@@ -199,8 +244,20 @@ struct Page {
                 p.put(to_string(num++) + ".  ", Bullet);
             break;
         }
+        case MD_BLOCK_TABLE:
+            p.newline();
+            p.inTable = true;
+            p.table.clear();
+            p.rowSources.clear();
+            break;
+        case MD_BLOCK_TR:
+            p.table.emplace_back();
+            p.rowSources.push_back(UINT32_MAX);
+            break;
         case MD_BLOCK_TH:
-            p.style = Bold;
+        case MD_BLOCK_TD:
+            p.table.back().push_back({unsigned(p.text.size()), 0, ((MD_BLOCK_TD_DETAIL *)d)->align});
+            p.style = b == MD_BLOCK_TH ? Header : Body;
             break;
         default:
             break;
@@ -219,33 +276,39 @@ struct Page {
         case MD_BLOCK_QUOTE:
             --p.quote;
             break;
-        case MD_BLOCK_LI:
         case MD_BLOCK_TR:
+            return 0;
+        case MD_BLOCK_LI:
             p.newline();
             return 0;
         case MD_BLOCK_TH:
         case MD_BLOCK_TD:
-            p.put("    │    ", Muted);
+            p.table.back().back().end = p.text.size();
             p.style = Body;
             return 0;
         case MD_BLOCK_H:
         case MD_BLOCK_P:
         case MD_BLOCK_HR:
         case MD_BLOCK_CODE:
+            break;
         case MD_BLOCK_TABLE:
+            p.inTable = false;
+            p.layoutTable();
             break;
         default:
             return 0;
         }
+        if (b == MD_BLOCK_CODE) {
+            auto &block = p.blocks.back();
+            block.end = p.text.size();
+            if (block.end == block.begin)
+                p.put("\n", Code);
+        }
         p.newline();
         p.style = p.quote ? Quote : Body;
         if (b == MD_BLOCK_CODE) {
-            while (p.text.size() > 1 && p.text.back() == '\n' && p.text[p.text.size() - 2] == '\n') {
-                p.text.pop_back();
-                p.styles.pop_back();
-            }
-            if (!p.styles.empty())
-                p.styles.back() = Body;
+            p.put("\n", Body);
+            return 0;
         }
         if (p.lists.empty() && b != MD_BLOCK_H && p.text.size() > 1 && p.text[p.text.size() - 2] != '\n')
             p.put("\n");
@@ -260,8 +323,10 @@ struct Page {
             p.style = Muted;
             p.put("[图片 · ");
         }
-        if (b == MD_SPAN_CODE)
-            p.style = Code;
+        if (b == MD_SPAN_CODE) {
+            p.style = Inline;
+            p.put(" ");
+        }
         if (b == MD_SPAN_DEL)
             p.style = Muted;
         if (b == MD_SPAN_EM && p.style <= Both)
@@ -272,6 +337,8 @@ struct Page {
     }
     static int close(MD_SPANTYPE b, void *, void *ctx) {
         auto &p = *(Page *)ctx;
+        if (b == MD_SPAN_CODE)
+            p.put(" ");
         if (b == MD_SPAN_IMG)
             p.put("]");
         p.style = p.spans.back();
@@ -279,6 +346,15 @@ struct Page {
         return 0;
     }
     static int write(MD_TEXTTYPE b, const char *s, MD_SIZE n, void *ctx) {
+        auto &p = *(Page *)ctx;
+        auto delta = uintptr_t(s) - p.base;
+        if (delta < p.extent && n && *s != '\r' && *s != '\n') {
+            unsigned src = p.offset + unsigned(delta);
+            if (p.inTable)
+                p.rowSources.back() = min(p.rowSources.back(), src);
+            else
+                p.anchor(src);
+        }
         string_view t(s, n);
         if (b == MD_TEXT_BR || b == MD_TEXT_SOFTBR)
             t = "\n";
@@ -298,6 +374,8 @@ struct Page {
         return 0;
     }
     bool parse(string_view s) {
+        base = uintptr_t(s.data());
+        extent = s.size();
         MD_PARSER m{};
         m.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML;
         m.enter_block = enter;
@@ -310,9 +388,15 @@ struct Page {
     bool render(string_view s, const vector<Repair> &fixes) {
         size_t pos = 0;
         bool clean = true;
-        auto section = [&](auto &&self, string_view part, int depth) -> void {
+        auto section = [&](auto &&self, string_view part, int depth, unsigned start) -> void {
             size_t before = text.size();
+            offset = start;
+            size_t na = anchors.size(), nb = blocks.size(), nr = rows.size();
             if (!parse(part)) {
+                anchors.resize(na);
+                blocks.resize(nb);
+                rows.resize(nr);
+                inTable = false;
                 text.resize(before);
                 styles.resize(before);
                 style = Body;
@@ -321,8 +405,8 @@ struct Page {
                 lists.clear();
                 auto cut = part.find('\n', part.size() / 2);
                 if (depth < 10 && cut != part.npos && cut + 1 < part.size()) {
-                    self(self, part.substr(0, cut + 1), depth + 1);
-                    self(self, part.substr(cut + 1), depth + 1);
+                    self(self, part.substr(0, cut + 1), depth + 1, start);
+                    self(self, part.substr(cut + 1), depth + 1, start + cut + 1);
                 } else {
                     put(part);
                     newline();
@@ -334,11 +418,12 @@ struct Page {
             if (f.at < s.size()) {
                 string repaired(s.substr(pos, f.at - pos));
                 repaired += f.marker + "\n";
-                section(section, repaired, 0);
+                section(section, repaired, 0, pos);
                 pos = f.at;
             }
         }
-        section(section, s.substr(pos), 0);
+        section(section, s.substr(pos), 0, pos);
         return clean;
     }
 };
+#include "table.h"

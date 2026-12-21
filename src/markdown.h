@@ -173,6 +173,7 @@ struct Page {
     vector<unsigned> rowSources;
     bool inTable = false;
     int width = 740, em = 16;
+    double inlineAdvance = 0;
     function<int(unsigned)> measure;
     uintptr_t base = 0;
     unsigned offset = 0, extent = 0;

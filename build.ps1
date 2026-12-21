@@ -26,6 +26,7 @@ try {
             $offset = $original.IndexOf('// Calculate line start positions based upon width.')
             $insert = (Get-Content src/preview-wrap.inc -Raw -Encoding utf8)
             $updated = $original.Insert($offset, $insert + [Environment]::NewLine)
+            $updated = (Get-Content src/line-wrap.h -Raw -Encoding utf8) + [Environment]::NewLine + $updated
         } else {
             # Obtain the trailing edge at a wrap using Scintilla's existing PointEnd flag.
             $offset = $original.IndexOf('LocationFromPosition(lParam)', $original.IndexOf('case SCI_POINTXFROMPOSITION:'))

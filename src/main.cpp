@@ -280,6 +280,12 @@ void submit() {
     j->render = doc().read;
     j->page.width = tableWidth();
     j->page.em = tableEm();
+    if (j->render) {
+        // Measure several monospace glyphs together to retain fractional advances.
+        constexpr char sample[] = "00000000000000000000000000000000";
+        j->page.inlineAdvance =
+            (sci(preview, SCI_TEXTWIDTH, Page::Inline, (LPARAM)sample) + 1.0) / (sizeof(sample) - 1);
+    }
     j->data = source(doc().edit);
     lock_guard<mutex> guard(lockJobs);
     pending = move(j);

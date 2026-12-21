@@ -71,7 +71,9 @@ void decorate(Page &p) {
         size_t end = p.styles.find_first_not_of(char(Page::Inline), at);
         if (end == string::npos)
             end = p.styles.size();
-        deco.spans.push_back({int(at), int(end)});
+        auto fragment = string_view(p.text).substr(at, end - at);
+        if (fragment.find_first_not_of(" \t\r\n") != string_view::npos)
+            deco.spans.push_back({int(at), int(end)});
         at = end;
     }
 }
@@ -175,12 +177,14 @@ void drawDecorations(HDC dc) {
         int a = span->first, b = span->second;
         int y = yAt(a), last = yAt(get(SCI_POSITIONBEFORE, b));
         for (int yy = max(0, y); yy <= last && yy < rc.bottom; yy += lh) {
-            int x = yy == y ? xAt(a) : left - px(5);
+            // A table can split a very long identifier into separate physical lines.
+            // Add the visual inset on split edges without inserting copyable spaces.
+            int x = yy == y ? xAt(a) - (get(SCI_GETCHARAT, a) == ' ' ? 0 : px(4)) : left - px(5);
             // The end of a visual line and the start of the next one share a byte
             // position. Request the preceding glyph's trailing edge, never the margin.
             int stop = yy == last ? b : get(SCI_POSITIONFROMPOINT, left, yy + lh + 1);
             int end = min(right, get(SCI_POINTXFROMPOSITION, 1, stop));
-            if (yy < last)
+            if (yy < last || get(SCI_GETCHARAT, b - 1) != ' ')
                 end += px(5);
             if (stop > a && end > x)
                 RoundRect(dc, x, yy + px(4), end, yy + lh - px(3), px(10), px(10));

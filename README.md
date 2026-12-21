@@ -43,6 +43,6 @@
 ./outputs/LeafMark.exe
 ```
 
-首次构建会下载 Scintilla 4.4.6 和 MD4C 0.5.2 并校验版本。构建脚本从原始压缩包生成定制的 Scintilla 布局代码，在阅读模式使用 [中文和行内代码换行规则](src/preview-wrap.inc)，并支持获取换行处上一行的末端坐标。依赖及中间文件保存在 `tmp/`。最终产物是 `outputs/LeafMark.exe`。第三方许可见 [NOTICE.txt](NOTICE.txt)，同时嵌入 EXE 资源。
+首次构建会下载 Scintilla 4.4.6 和 MD4C 0.5.2 并校验版本。构建脚本从原始压缩包生成定制的 Scintilla 布局代码，让表格与正文共用 [中文和行内代码换行规则](src/line-wrap.h)，并支持获取换行处上一行的末端坐标。依赖及中间文件保存在 `tmp/`。最终产物是 `outputs/LeafMark.exe`。第三方许可见 [NOTICE.txt](NOTICE.txt)，同时嵌入 EXE 资源。
 
 测试覆盖缺损和完整围栏、混合标记、坏链接、空行、中文及 960 万字节的合成文档。性能输出只统计检查和渲染数据生成时间，不包含界面绘制。另有使用 Scintilla 控件的测试，验证表格解析、双向位置映射及复制按钮的取值范围，测试不会写入系统剪贴板。

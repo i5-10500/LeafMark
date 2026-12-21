@@ -1,4 +1,6 @@
 #pragma once
+#include "line-wrap.h"
+#include <cmath>
 
 // Each wrapped line uses pixel tab stops. The preview remains searchable and selectable.
 inline void Page::layoutTable() {
@@ -22,7 +24,7 @@ inline void Page::layoutTable() {
     int bands = (columns + perBand - 1) / perBand;
     perBand = (columns + bands - 1) / bands;
     vector<int> weights(columns, 0);
-    auto glyph = [&](unsigned &at) {
+    auto glyph = [&](unsigned &at) -> double {
         unsigned first = (unsigned char)raw[at++];
         unsigned cp = first;
         if (first >= 192) {
@@ -30,6 +32,8 @@ inline void Page::layoutTable() {
             while (at < raw.size() && (raw[at] & 192) == 128)
                 cp = (cp << 6) | (raw[at++] & 63);
         }
+        if (fmt[at - 1] == Inline && cp < 128 && inlineAdvance > 0)
+            return inlineAdvance;
         int w = measure ? measure(cp) : 0;
         if (!w)
             w = cp < 128 ? em * 3 / 5 : em;
@@ -40,10 +44,10 @@ inline void Page::layoutTable() {
             auto &c = line[i];
             c.begin -= begin;
             c.end -= begin;
-            int w = 0;
+            double w = 0;
             for (unsigned a = c.begin; a < c.end && w < width;)
                 w += glyph(a);
-            weights[i] = max(weights[i], min(w, width) + 2 * pad);
+            weights[i] = max(weights[i], min(int(ceil(w)), width) + 2 * pad);
         }
     }
     vector<vector<int>> grids;
@@ -61,6 +65,7 @@ inline void Page::layoutTable() {
         }
         grids.push_back(move(grid));
     }
+    vector<double> advances;
     for (size_t r = 0; r < table.size(); ++r) {
         if (rowSources[r] != UINT32_MAX)
             anchor(rowSources[r]);
@@ -75,30 +80,26 @@ inline void Page::layoutTable() {
                     continue;
                 auto &c = table[r][col];
                 int room = edges[i + 1] - edges[i] - 2 * pad;
-                unsigned a = c.begin;
-                while (a < c.end) {
-                    unsigned b = a, space = a;
-                    int used = 0, wordWidth = 0;
-                    while (b < c.end) {
-                        unsigned next = b;
-                        int w = glyph(next);
-                        if (used + w > room && b > a) {
-                            if (space > a && wordWidth > room / 2) {
-                                b = space;
-                                used = wordWidth;
-                            }
-                            break;
-                        }
-                        used += w;
-                        if (raw[b] == ' ') {
-                            space = next;
-                            wordWidth = used;
-                        }
-                        b = next;
-                    }
-                    parts[i].push_back({a, b, used});
-                    a = b;
+                const int size = int(c.end - c.begin);
+                if (!size)
+                    continue;
+                advances.resize(size + 1);
+                advances[0] = 0;
+                for (unsigned a = c.begin; a < c.end;) {
+                    const double before = advances[a - c.begin];
+                    const double step = glyph(a);
+                    advances[a - c.begin] = before + step;
                 }
+                int start = 0;
+                auto emit = [&](int end) {
+                    int used = int(ceil(advances[end] - advances[start]));
+                    parts[i].push_back({c.begin + start, c.begin + end, used});
+                    start = end;
+                };
+                if (advances[size] > room)
+                    LeafMark::wrap(raw.data() + c.begin, fmt.data() + c.begin, advances.data(), size, room,
+                                   emit);
+                emit(size);
                 height = max(height, parts[i].size());
             }
             Row row{unsigned(text.size()), 0, edges, {}};

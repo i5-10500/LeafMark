@@ -61,8 +61,10 @@ void caption() {
     SetWindowText(win, ((t.dirty() ? L"● " : wstring()) + t.title + L"  –  LeafMark").c_str());
     redraw();
 }
+int prompt(wstring text, bool confirm);
+bool allowReplace(const wstring &path);
 void error(const wchar_t *msg) {
-    MessageBox(win, msg, L"LeafMark", MB_OK | MB_ICONWARNING);
+    prompt(msg, false);
 }
 DWORD setting(const wchar_t *path, const wchar_t *key, DWORD fallback) {
     DWORD value = 0, n = sizeof(value);
@@ -145,6 +147,7 @@ HWND editor(bool read) {
                           instance, 0);
     auto set = [h](int m, WPARAM w = 0, LPARAM l = 0) { sci(h, m, w, l); };
     set(SCI_SETCODEPAGE, SC_CP_UTF8);
+    set(SCI_USEPOPUP, 0);
     set(SCI_SETTECHNOLOGY, SC_TECHNOLOGY_DIRECTWRITE);
     set(SCI_SETMODEVENTMASK, read ? 0 : SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT);
     set(SCI_STYLESETFONT, STYLE_DEFAULT, (LPARAM)(read ? "Microsoft YaHei UI" : "Consolas"));
@@ -297,7 +300,7 @@ void acceptJob() {
         cached = doc().edit;
         cachedVersion = doc().version;
         ShowWindow(preview, SW_SHOW);
-        if (!searching)
+        if (!searching && GetActiveWindow() == win)
             SetFocus(preview);
     }
     listIssues();
@@ -399,6 +402,7 @@ void browse() {
 bool save(bool as = false) {
     auto &t = doc();
     wstring path = t.path;
+    bool replace = !path.empty();
     if (as || path.empty()) {
         wchar_t buf[32768] = {};
         if (!path.empty())
@@ -409,7 +413,7 @@ bool save(bool as = false) {
         o.lpstrFile = buf;
         o.nMaxFile = 32768;
         o.lpstrDefExt = L"md";
-        o.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+        o.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
         if (!GetSaveFileName(&o))
             return false;
         path = buf;
@@ -418,6 +422,9 @@ bool save(bool as = false) {
                 error(L"该文件已在另一标签页打开。");
                 return false;
             }
+        replace = GetFileAttributes(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (replace && !allowReplace(path))
+            return false;
     }
     string s = source(t.edit);
     if (t.bom)
@@ -429,7 +436,8 @@ bool save(bool as = false) {
     bool ok = created && WriteFile(f, s.data(), s.size(), &n, 0) && n == s.size() && FlushFileBuffers(f);
     if (created)
         CloseHandle(f);
-    if (!ok || !MoveFileEx(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!ok || !MoveFileEx(tmp.c_str(), path.c_str(),
+                           (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH)) {
         if (created)
             DeleteFile(tmp.c_str());
         error(L"保存未完成，请检查写入权限和磁盘空间。");
@@ -445,8 +453,7 @@ bool confirm(int i) {
     if (!tabs[i].dirty())
         return true;
     selectTab(i);
-    int choice = MessageBox(win, (L"是否保存对 “" + doc().title + L"” 的更改？").c_str(), L"LeafMark",
-                            MB_YESNOCANCEL | MB_ICONQUESTION);
+    int choice = prompt(doc().title, true);
     return choice == IDNO || (choice == IDYES && save());
 }
 void closeTab(int i) {
@@ -504,6 +511,7 @@ enum Cmd {
     TabId = 10000,
     CloseId = 20000
 };
+#include "popup.h"
 struct Hit {
     RECT r;
     int id;
@@ -661,27 +669,21 @@ void findNext(bool back) {
     }
     MessageBeep(MB_ICONINFORMATION);
 }
-void command(int c) {
+void command(int c, POINT *context = nullptr) {
     HWND h = view();
     if (c >= CloseId)
         return closeTab(c - CloseId);
     if (c >= TabId)
         return selectTab(c - TabId);
     if (c == File || c == Edit || c == View || c == AllTabs || c == Theme) {
-        HMENU menu = CreatePopupMenu();
-        HMENU sub = CreatePopupMenu();
-        auto addThemes = [&](HMENU dest) {
-            const wchar_t *choices[] = {L"浅色", L"深色", L"跟随系统"};
-            for (int i = 0; i < 3; i++)
-                AppendMenu(dest, MF_STRING | (i == int(theme) ? MF_CHECKED : 0), UseLight + i, choices[i]);
-        };
-        auto item = [&](int id, wstring text, bool checked = false) {
-            AppendMenu(menu, (id ? MF_STRING : MF_SEPARATOR) | (checked ? MF_CHECKED : 0), id,
-                       text.c_str());
-        };
-        if (c == Theme)
-            addThemes(menu);
-        else if (c == File) {
+        Popup menu;
+        auto item = [&](int id, wstring text, bool checked = false) { menu.add(id, move(text), checked); };
+        if (c == Theme) {
+            menu.width = 202;
+            item(UseLight, L"浅色", theme == Light);
+            item(UseDark, L"深色", theme == Dark);
+            item(UseSystem, L"跟随系统", theme == System);
+        } else if (c == File) {
             item(New, L"新建标签页\tCtrl+N");
             item(Open, L"打开…\tCtrl+O");
             item(Save, L"保存\tCtrl+S");
@@ -707,8 +709,7 @@ void command(int c) {
             item(Read, L"阅读", doc().read);
             item(Problems, L"问题\tCtrl+Shift+M", panel);
             item(Wrap, L"源码自动换行", sci(doc().edit, SCI_GETWRAPMODE) != 0);
-            addThemes(sub);
-            AppendMenu(menu, MF_POPUP, (UINT_PTR)sub, L"主题");
+            item(Theme, L"主题\t›");
             item(0, L"");
             item(ZoomIn, L"放大\tCtrl++");
             item(ZoomOut, L"缩小\tCtrl+-");
@@ -723,11 +724,12 @@ void command(int c) {
                                  : W - 160),
                  px(c == AllTabs ? 43 : 86)};
         ClientToScreen(win, &at);
-        int result = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, win, 0);
-        DestroyMenu(menu);
-        if (c != View)
-            DestroyMenu(sub);
-        if (result)
+        int result = menu.show(context ? *context : at);
+        if (result == Theme) {
+            at.x += px(220);
+            at.y += px(140);
+            command(Theme, &at);
+        } else if (result)
             command(result);
         return;
     }
@@ -1030,7 +1032,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
                 continue;
             COPYDATASTRUCT d{1, n * 2, path};
             if (!SendMessage(other, WM_COPYDATA, 0, (LPARAM)&d))
-                error(L"请先关闭 LeafMark 中的对话框。");
+                FlashWindow(GetLastActivePopup(other), TRUE);
         }
         return 0;
     }
@@ -1074,6 +1076,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     UpdateWindow(win);
     MSG m;
     while (GetMessage(&m, 0, 0, 0) > 0) {
+        if (m.hwnd == findBox &&
+            (m.message == WM_RBUTTONUP ||
+             (m.message == WM_KEYDOWN &&
+              (m.wParam == VK_APPS || (m.wParam == VK_F10 && GetKeyState(VK_SHIFT) < 0))))) {
+            Popup menu;
+            menu.width = 196;
+            menu.add(WM_CUT, L"剪切");
+            menu.add(WM_COPY, L"复制");
+            menu.add(WM_PASTE, L"粘贴");
+            menu.add(EM_SETSEL, L"全选");
+            auto id = menu.show(m.pt);
+            if (id)
+                SendMessage(findBox, id, 0, id == EM_SETSEL ? -1 : 0);
+            continue;
+        }
+        if (active >= 0 && m.hwnd == view() &&
+            (m.message == WM_RBUTTONUP ||
+             (m.message == WM_KEYDOWN &&
+              (m.wParam == VK_APPS || (m.wParam == VK_F10 && GetKeyState(VK_SHIFT) < 0))))) {
+            command(Edit, &m.pt);
+            continue;
+        }
         if (m.message == WM_KEYDOWN && active >= 0) {
             int id = shortcut(m.wParam);
             if (id) {

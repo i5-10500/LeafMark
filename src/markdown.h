@@ -5,6 +5,7 @@
 #include <string_view>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include "md4c.h"
 using namespace std;
 
@@ -162,9 +163,30 @@ struct Page {
         vector<int> edges;
         vector<vector<int>> stops;
     };
+    struct Raster {
+        int w, h;
+        shared_ptr<void> bitmap;
+    };
+    using Picture = shared_ptr<Raster>;
+    struct Image {
+        unsigned begin, end;
+        int x, w, h;
+        Picture pixels;
+    };
+    vector<Image> images;
+    function<Picture(string_view)> loadImage;
+    int imageDepth = 0, lineHeight = 40;
+    bool hasImages = false;
+    Image fit(Picture pic, int room) {
+        int w = min(pic->w, max(1, room));
+        int h = max(1, int(int64_t(pic->h) * w / pic->w));
+        return {0, 0, 0, w, h, move(pic)};
+    }
+    int imageLines(const Image &img) const { return (img.h + lineHeight - 1) / lineHeight; }
     struct Cell {
         unsigned begin, end;
         MD_ALIGN align;
+        vector<Picture> pictures;
     };
     vector<Anchor> anchors;
     vector<Block> blocks;
@@ -315,8 +337,38 @@ struct Page {
             p.put("\n");
         return 0;
     }
-    static int open(MD_SPANTYPE b, void *, void *ctx) {
+    static int open(MD_SPANTYPE b, void *detail, void *ctx) {
         auto &p = *(Page *)ctx;
+        if (p.imageDepth) {
+            ++p.imageDepth;
+            return 0;
+        }
+        if (b == MD_SPAN_IMG) {
+            p.hasImages = true;
+            auto src = static_cast<MD_SPAN_IMG_DETAIL *>(detail)->src;
+            if (p.loadImage && src.size) {
+                auto pic = p.loadImage(string_view(src.text, src.size));
+                if (pic) {
+                    auto delta = uintptr_t(src.text) - p.base;
+                    if (p.inTable) {
+                        if (delta < p.extent)
+                            p.rowSources.back() = min(p.rowSources.back(), p.offset + unsigned(delta));
+                        p.table.back().back().pictures.push_back(move(pic));
+                    } else {
+                        p.newline();
+                        if (delta < p.extent)
+                            p.anchor(p.offset + unsigned(delta));
+                        auto img = p.fit(move(pic), p.width);
+                        img.begin = p.text.size();
+                        p.put(string(p.imageLines(img), '\n'), Body);
+                        img.end = p.text.size();
+                        p.images.push_back(move(img));
+                    }
+                    p.imageDepth = 1;
+                    return 0;
+                }
+            }
+        }
         p.spans.push_back(p.style);
         if (b == MD_SPAN_A)
             p.style = Link;
@@ -338,6 +390,10 @@ struct Page {
     }
     static int close(MD_SPANTYPE b, void *, void *ctx) {
         auto &p = *(Page *)ctx;
+        if (p.imageDepth) {
+            --p.imageDepth;
+            return 0;
+        }
         if (b == MD_SPAN_CODE)
             p.put(" ");
         if (b == MD_SPAN_IMG)
@@ -348,6 +404,8 @@ struct Page {
     }
     static int write(MD_TEXTTYPE b, const char *s, MD_SIZE n, void *ctx) {
         auto &p = *(Page *)ctx;
+        if (p.imageDepth)
+            return 0;
         auto delta = uintptr_t(s) - p.base;
         if (delta < p.extent && n && *s != '\r' && *s != '\n') {
             unsigned src = p.offset + unsigned(delta);
@@ -392,11 +450,14 @@ struct Page {
         auto section = [&](auto &&self, string_view part, int depth, unsigned start) -> void {
             size_t before = text.size();
             offset = start;
-            size_t na = anchors.size(), nb = blocks.size(), nr = rows.size();
+            size_t na = anchors.size(), nb = blocks.size(), nr = rows.size(), ni = images.size();
             if (!parse(part)) {
                 anchors.resize(na);
                 blocks.resize(nb);
                 rows.resize(nr);
+                images.resize(ni);
+                imageDepth = 0;
+                table.clear();
                 inTable = false;
                 text.resize(before);
                 styles.resize(before);

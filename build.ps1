@@ -42,5 +42,5 @@ gcc -O2 -c tmp/md/src/md4c.c -o tmp/md.o
 Assert-Success
 windres app.rc tmp/app.o
 Assert-Success
-g++ -std=c++17 -O2 -Wall -I tmp/scintilla/include -I tmp/md/src src/main.cpp tmp/app.o tmp/md.o tmp/scintilla/bin/libscintilla.a -o outputs/LeafMark.exe -static -s -municode -mwindows -luxtheme -ladvapi32 -ldwmapi -lcomdlg32 -lgdi32 -luser32 -limm32 -lole32 -luuid -loleaut32 -lmsimg32
+g++ -std=c++17 -O2 -Wall -I tmp/scintilla/include -I tmp/md/src src/main.cpp tmp/app.o tmp/md.o tmp/scintilla/bin/libscintilla.a -o outputs/LeafMark.exe -static -s -municode -mwindows -luxtheme -ladvapi32 -ldwmapi -lcomdlg32 -lgdi32 -luser32 -limm32 -lole32 -luuid -loleaut32 -lmsimg32 -lwindowscodecs
 Assert-Success

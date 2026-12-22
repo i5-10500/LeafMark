@@ -1,8 +1,12 @@
 #pragma once
 #include <unordered_map>
+#include "images.h"
 
 // The worker owns its measuring context. No UI messages cross the thread boundary.
-inline bool buildPage(Page &page, const string &data, const vector<Repair> &fixes) {
+inline bool buildPage(Page &page, const string &data, const vector<Repair> &fixes,
+                      const wstring &path = {}) {
+    ImageLoader loader;
+    page.loadImage = [&](string_view url) { return loader.get(url, path, page.width, page.em); };
     HDC dc = nullptr;
     HFONT font = nullptr;
     unordered_map<unsigned, int> widths;
@@ -24,6 +28,7 @@ inline bool buildPage(Page &page, const string &data, const vector<Repair> &fixe
         return widths[cp] = max(1, int(sz.cx));
     };
     bool result = page.render(data, fixes);
+    page.loadImage = {};
     page.measure = {};
     if (dc) {
         DeleteDC(dc);
@@ -32,6 +37,8 @@ inline bool buildPage(Page &page, const string &data, const vector<Repair> &fixe
     return result;
 }
 struct Decorations {
+    vector<Page::Image> images;
+    bool hasImages = false;
     vector<Page::Row> rows;
     vector<Page::Block> blocks;
     vector<Page::Anchor> anchors;
@@ -48,12 +55,15 @@ int tableWidth() {
 int tableEm() {
     return MulDiv(12 + int(sci(preview, SCI_GETZOOM)), dpi, 72);
 }
-bool staleTables() {
-    return !deco.rows.empty() && (deco.width != tableWidth() || deco.em != tableEm());
+bool layoutStale() {
+    return (!deco.rows.empty() || !deco.images.empty()) &&
+           (deco.width != tableWidth() || deco.em != tableEm());
 }
 void decorate(Page &p) {
     deco = {};
     deco.width = p.width;
+    deco.images = move(p.images);
+    deco.hasImages = p.hasImages;
     deco.em = p.em;
     deco.anchors = move(p.anchors);
     deco.rows = move(p.rows);
@@ -108,6 +118,11 @@ int mappedPosition(HWND h, unsigned pos) {
             return value(*prev) + delta;
         }
         if (read && it != deco.anchors.end() && sci(h, SCI_LINEFROMPOSITION, key(*it)) > line) {
+            auto image =
+                lower_bound(deco.images.begin(), deco.images.end(), pos,
+                            [](const auto &img, unsigned location) { return img.end <= location; });
+            if (image != deco.images.end() && image->begin <= pos)
+                return value(*prev);
             // Additional display lines inside a table belong to the same source row.
             auto row = lower_bound(deco.rows.begin(), deco.rows.end(), pos,
                                    [](const auto &r, unsigned n) { return r.end <= n; });
@@ -158,6 +173,24 @@ void drawDecorations(HDC dc) {
     SelectObject(dc, GetStockObject(NULL_BRUSH));
     SetDCPenColor(dc, stroke);
     int left = px(16), right = rc.right - px(16);
+    auto img = lower_bound(deco.images.begin(), deco.images.end(), top,
+                           [](const auto &image, int pos) { return int(image.end) <= pos; });
+    if (img != deco.images.end() && int(img->begin) <= limit) {
+        auto memory = CreateCompatibleDC(dc);
+        for (; img != deco.images.end() && int(img->begin) <= limit; ++img) {
+            int rows = (img->h + lh - 1) / lh;
+            int x = left + img->x, y = yAt(img->begin) + (rows * lh - img->h) / 2;
+            if (y >= rc.bottom || y + img->h <= 0)
+                continue;
+            RECT area{x, y, x + img->w, y + img->h};
+            FillRect(dc, &area, surface);
+            auto old = SelectObject(memory, img->pixels->bitmap.get());
+            AlphaBlend(dc, x, y, img->w, img->h, memory, 0, 0, img->pixels->w, img->pixels->h,
+                       {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+            SelectObject(memory, old);
+        }
+        DeleteDC(memory);
+    }
     auto line = [&](int x, int y, int x2, int y2) {
         MoveToEx(dc, x, y, 0);
         LineTo(dc, x2, y2);
@@ -243,7 +276,7 @@ WNDPROC basePreview;
 LRESULT CALLBACK previewProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
         auto result = CallWindowProc(basePreview, h, msg, w, l);
-        if (!deco.blocks.empty() || !deco.rows.empty() || !deco.spans.empty()) {
+        if (!deco.blocks.empty() || !deco.rows.empty() || !deco.spans.empty() || !deco.images.empty()) {
             auto dc = msg == WM_PAINT ? GetDC(h) : (HDC)w;
             drawDecorations(dc);
             if (msg == WM_PAINT)

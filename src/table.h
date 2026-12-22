@@ -16,6 +16,7 @@ inline void Page::layoutTable() {
     struct Slice {
         unsigned a, b;
         int width;
+        int picture = -1;
     };
     const int pad = max(7, em * 2 / 3);
     int columns = table.front().size();
@@ -48,6 +49,8 @@ inline void Page::layoutTable() {
             for (unsigned a = c.begin; a < c.end && w < width;)
                 w += glyph(a);
             weights[i] = max(weights[i], min(int(ceil(w)), width) + 2 * pad);
+            for (auto &pic : c.pictures)
+                weights[i] = max(weights[i], min(pic->w, width / 2) + 2 * pad);
         }
     }
     vector<vector<int>> grids;
@@ -73,6 +76,7 @@ inline void Page::layoutTable() {
             const auto &edges = grids[band];
             int n = int(edges.size()) - 1;
             vector<vector<Slice>> parts(n);
+            vector<Image> thumbnails;
             size_t height = 1;
             for (int i = 0; i < n; i++) {
                 int col = band * perBand + i;
@@ -81,8 +85,6 @@ inline void Page::layoutTable() {
                 auto &c = table[r][col];
                 int room = edges[i + 1] - edges[i] - 2 * pad;
                 const int size = int(c.end - c.begin);
-                if (!size)
-                    continue;
                 advances.resize(size + 1);
                 advances[0] = 0;
                 for (unsigned a = c.begin; a < c.end;) {
@@ -99,10 +101,19 @@ inline void Page::layoutTable() {
                 if (advances[size] > room)
                     LeafMark::wrap(raw.data() + c.begin, fmt.data() + c.begin, advances.data(), size, room,
                                    emit);
-                emit(size);
+                if (size)
+                    emit(size);
+                for (auto &pic : c.pictures) {
+                    auto img = fit(pic, room);
+                    auto startLine = parts[i].size();
+                    parts[i].resize(startLine + imageLines(img), Slice{0, 0, 0});
+                    parts[i][startLine] = {0, 0, img.w, int(thumbnails.size())};
+                    thumbnails.push_back(move(img));
+                }
                 height = max(height, parts[i].size());
             }
             Row row{unsigned(text.size()), 0, edges, {}};
+            size_t firstImage = images.size();
             for (size_t k = 0; k < height; ++k) {
                 vector<int> stops;
                 for (int i = 0; i < n; i++) {
@@ -116,6 +127,12 @@ inline void Page::layoutTable() {
                             x += free;
                         if (align == MD_ALIGN_CENTER)
                             x += free / 2;
+                        if (part.picture >= 0) {
+                            auto &img = thumbnails[part.picture];
+                            img.begin = text.size() - 1;
+                            img.x = x;
+                            images.push_back(move(img));
+                        }
                         text.append(raw, part.a, part.b - part.a);
                         styles.append(fmt, part.a, part.b - part.a);
                     }
@@ -125,6 +142,8 @@ inline void Page::layoutTable() {
                 row.stops.push_back(move(stops));
             }
             row.end = text.size();
+            for (size_t k = firstImage; k < images.size(); ++k)
+                images[k].end = row.end;
             rows.push_back(move(row));
         }
     }

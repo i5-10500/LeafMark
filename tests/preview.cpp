@@ -14,6 +14,7 @@ static LRESULT CALLBACK capture(HWND h, UINT msg, WPARAM w, LPARAM l) {
 }
 
 int main() {
+    assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
     instance = GetModuleHandle(nullptr);
     Scintilla_RegisterClasses(instance);
     win = CreateWindow(L"STATIC", L"", WS_POPUP, 0, 0, 900, 900, 0, 0, instance, 0);
@@ -22,6 +23,41 @@ int main() {
     MoveWindow(preview, 0, 0, 760, 850, FALSE);
     original = (WNDPROC)SetWindowLongPtr(preview, GWLP_WNDPROC, (LONG_PTR)capture);
     basePreview = (WNDPROC)SetWindowLongPtr(preview, GWLP_WNDPROC, (LONG_PTR)previewProc);
+    wchar_t absolute[32768];
+    assert(GetFullPathNameW(L"tests\\sample.md", 32768, absolute, nullptr));
+    auto path = localImagePath("../docs/dayConfirm.png", absolute);
+    assert(!path.empty());
+    assert(localImagePath("../docs/中文%20图片.png", absolute).find(L"中文 图片.png") != wstring::npos);
+    assert(localImagePath("../docs/dayConfirm.png", L"").empty());
+    for (auto uri : {"https://example.com/image.png", "//server/share/image.png", "file://server/img.png",
+                     "C:relative.png", "%00.png", "file:///"})
+        assert(localImagePath(uri, absolute).empty());
+    char utf8[32768];
+    assert(WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, utf8, sizeof(utf8), 0, 0));
+    string fileUri = utf8;
+    replace(fileUri.begin(), fileUri.end(), '\\', '/');
+    assert(localImagePath("file:///" + fileUri, L"") == path);
+    Page pics;
+    pics.width = 260;
+    pics.lineHeight = 40;
+    string body = string("![相对](../docs/dayConfirm.png)\n\n![绝对](<") + utf8 +
+                  ">)\n\n|图片|说明|\n|---|---|\n|![缩略](<file:///" + fileUri +
+                  ">)|成功|\n\n![缺图](./missing.png)\n\n![远程](https://example.com/file.png)\n\n后文\n";
+    assert(buildPage(pics, body, {}, absolute));
+    assert(pics.images.size() == 3 && pics.rows.size() == 2);
+    assert(pics.images[0].w == 260 && pics.images[0].h > 0 && pics.images[2].w < 260);
+    assert(pics.images[0].pixels == pics.images[1].pixels &&
+           pics.images[2].pixels == pics.images[0].pixels);
+    assert(pics.text.find("缺图") != string::npos && pics.text.find("远程") != string::npos &&
+           pics.text.find("后文") != string::npos);
+    assert(pics.text.find("缩略") == string::npos && pics.text.size() == pics.styles.size());
+    decorate(pics);
+    auto inside = deco.images[0].begin + 1;
+    sci(preview, SCI_SETREADONLY, false);
+    sci(preview, SCI_SETTEXT, 0, (LPARAM)pics.text.c_str());
+    assert(mappedPosition(preview, inside) == int(body.find("../docs/")));
+    sci(preview, SCI_CLEARALL);
+    cout << "PASS | local image paths, decoding, scaling, cache, table, fallback and source mapping\n";
     Page page;
     page.width = tableWidth();
     page.em = tableEm();
@@ -100,5 +136,6 @@ int main() {
     cout << "PASS | 149 widths, trailing edge, CJK punctuation and long spans\n";
     DestroyWindow(win);
     Scintilla_ReleaseResources();
+    CoUninitialize();
     cout << "PASS | copy ranges, UTF-8, indentation, blank lines, both scroll directions\n";
 }

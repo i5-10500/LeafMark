@@ -237,6 +237,7 @@ string source(HWND h) {
 
 // Keep only the newest pending snapshot and discard results from superseded edits.
 struct Job {
+    wstring path;
     unsigned id;
     bool render;
     string data;
@@ -251,16 +252,21 @@ unsigned serial = 0;
 HWND cached = nullptr;
 unsigned cachedVersion = 0;
 void worker() {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     unique_lock<mutex> guard(lockJobs);
     for (;;) {
         wake.wait(guard, [] { return stopping || pending; });
-        if (stopping)
+        if (stopping) {
+            guard.unlock();
+            if (SUCCEEDED(com))
+                CoUninitialize();
             return;
+        }
         auto j = move(pending);
         guard.unlock();
         vector<Repair> repairs;
         j->warnings = check(j->data, &repairs);
-        if (j->render && !buildPage(j->page, j->data, repairs))
+        if (j->render && !buildPage(j->page, j->data, repairs, j->path))
             j->warnings.push_back({1, L"部分内容解析失败，已保留原文"});
         guard.lock();
         done = move(j);
@@ -278,6 +284,8 @@ void submit() {
     auto j = make_unique<Job>();
     j->id = serial;
     j->render = doc().read;
+    j->path = doc().path;
+    j->page.lineHeight = max(1, int(sci(preview, SCI_TEXTHEIGHT)));
     j->page.width = tableWidth();
     j->page.em = tableEm();
     if (j->render) {
@@ -305,7 +313,7 @@ void acceptJob() {
         auto &p = j->page;
         if (IsWindowVisible(preview))
             doc().sourceTop = mappedTop(preview);
-        if (!p.rows.empty() && (p.width != tableWidth() || p.em != tableEm())) {
+        if ((!p.rows.empty() || !p.images.empty()) && (p.width != tableWidth() || p.em != tableEm())) {
             queueCheck(100);
             return;
         }
@@ -338,7 +346,8 @@ void selectTab(int index) {
     ShowWindow(preview, SW_HIDE);
     active = index;
     auto &t = doc();
-    bool reuse = t.read && cached == t.edit && cachedVersion == t.version && !staleTables();
+    bool reuse =
+        t.read && cached == t.edit && cachedVersion == t.version && !deco.hasImages && !layoutStale();
     ++serial;
     busy = false;
     KillTimer(win, 1);
@@ -473,6 +482,11 @@ bool save(bool as = false) {
             DeleteFile(tmp.c_str());
         error(L"保存未完成，请检查写入权限和磁盘空间。");
         return false;
+    }
+    if (t.path != path) {
+        ++t.version;
+        if (t.read)
+            queueCheck(15);
     }
     t.path = path;
     t.title = nameOf(path);
@@ -939,7 +953,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_SIZE:
         if (w != SIZE_MINIMIZED)
             layout();
-        if (active >= 0 && doc().read && IsWindowVisible(preview) && staleTables())
+        if (active >= 0 && doc().read && IsWindowVisible(preview) && layoutStale())
             queueCheck(180);
         return 0;
     case WM_DPICHANGED: {
@@ -1007,7 +1021,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (active < 0 || loading)
             break;
         auto sc = (SCNotification *)l;
-        if (sc->nmhdr.hwndFrom == preview && doc().read && sc->nmhdr.code == SCN_ZOOM && staleTables())
+        if (sc->nmhdr.hwndFrom == preview && doc().read && sc->nmhdr.code == SCN_ZOOM && layoutStale())
             queueCheck(100);
         if (sc->nmhdr.hwndFrom == doc().edit) {
             switch (sc->nmhdr.code) {
